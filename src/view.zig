@@ -178,7 +178,9 @@ pub const Nanolight = struct {
         s.settings_ui.hide();
         s.confirm.id = null;
         s.shown +%= 1;
-        // Suggestions follow what was opened since.
+        // Suggestions follow what was opened since, and the lift from use
+        // has faded to now (one clock read, not one a key).
+        s.index.ageNow();
         s.built = 1;
         s.revealed = std.hash.Wyhash.hash(0, s.query.text());
         s.query.want_selection = .{ 0, s.query.text().len };
@@ -694,7 +696,9 @@ pub const Nanolight = struct {
                 return;
             },
             .app => {
-                s.index.opened(r.app, s.kv);
+                // Only an app's row teaches what its text meant: not the
+                // answer, the searches or Google's words.
+                s.index.picked(r.app, s.query.text(), s.kv);
                 s.go(s.index.apps.items[r.app].path);
             },
             .file => s.go(s.found.entries[r.file].path()),

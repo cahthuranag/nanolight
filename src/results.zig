@@ -162,7 +162,7 @@ pub const Results = struct {
     }
 
     pub fn buildWithBrowse(r: *Results, query_in: []const u8, ix: *const Index, suggestions: []const u32, web: []const []const u8, found: *const files.List, bix: ?*const browse.Index) void {
-        const boost = ix.launches.items;
+        const boost = ix.boost.items;
         r.n = 0;
         r.browse_n = 0;
         r.browse_bang = null;

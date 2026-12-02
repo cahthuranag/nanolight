@@ -33,6 +33,8 @@ test {
     _ = @import("tests_files.zig");
     _ = @import("tests_browse.zig");
     _ = @import("tests_rank.zig");
+    _ = @import("learn.zig");
+    _ = @import("tests_learn.zig");
     _ = @import("row_window.zig");
     _ = @import("answers.zig");
     _ = @import("tests_panel.zig");
