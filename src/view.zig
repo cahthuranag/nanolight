@@ -367,7 +367,7 @@ pub const Nanolight = struct {
                 } else s.fx_failed = true;
             } else s.fx_failed = true;
         }
-        if (s.host) |host| if (host.suggest) |ask| if (s.suggest_on and suggest.eligible(q) and @import("calc.zig").eval(q) == null and @import("currency.zig").parse(q) == null) {
+        if (s.host) |host| if (host.suggest) |ask| if (s.suggest_on and suggest.eligible(q) and @import("calc.zig").eval(q) == null and @import("currency.zig").parse(q) == null and @import("units.zig").parse(q) == null) {
             if (!s.cache.lookup(q, &s.web)) {
                 answers.hold(&s.web, &was, q);
                 ask(host.ctx, q);
@@ -564,7 +564,7 @@ pub const Nanolight = struct {
 
     fn calcCard(s: *Nanolight, c: *ui.Context, p: Palette) void {
         const copied = motions.notice(c, s.copied_at, motions.copied_hold, motions.notice_fade);
-        @import("calc_card.zig").draw(c, p, s.query.text(), s.res.answer, s.res.hex, copied);
+        @import("calc_card.zig").draw(c, p, s.query.text(), &s.res, copied);
     }
 
     /// The row's picture: the app's icon, or a symbol on a quiet tile.
@@ -667,8 +667,7 @@ pub const Nanolight = struct {
         switch (r.kind) {
             .calc => {
                 var buf: [64]u8 = undefined;
-                const v = @import("calc.zig").eval(s.query.text()) orelse return;
-                c.clipboard.write(c.clipboard.ctx, @import("calc.zig").format(&buf, v, false));
+                c.clipboard.write(c.clipboard.ctx, results.copied(&buf, s.query.text()) orelse return);
                 s.copied_at = c.time;
                 return;
             },

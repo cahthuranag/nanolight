@@ -10,6 +10,7 @@ const search = @import("search.zig");
 const files = @import("files.zig");
 const calc = @import("calc.zig");
 const currency = @import("currency.zig");
+const units = @import("units.zig");
 const panes = @import("settings_panes.zig");
 const browse = @import("browse.zig");
 const mac = @import("builtin").os.tag == .macos;
@@ -136,6 +137,12 @@ pub const Results = struct {
     /// A whole answer in hexadecimal too ("0xC00"), else empty.
     hex_buf: [24]u8 = undefined,
     hex: []const u8 = "",
+    /// A unit conversion's side of the card: what was typed read back
+    /// ("5 ft 3 in") over its unit's name; empty for math and currency,
+    /// whose card shows the query.
+    from_buf: [64]u8 = undefined,
+    from: []const u8 = "",
+    from_name: []const u8 = "",
 
     pub fn slice(r: *const Results) []const Row {
         return r.rows[0..r.n];
@@ -153,6 +160,8 @@ pub const Results = struct {
         r.n = 0;
         r.browse_n = 0;
         r.browse_bang = null;
+        r.from = "";
+        r.from_name = "";
         const query = std.mem.trim(u8, query_in, " ");
         r.suggested = query.len == 0;
         if (query.len == 0) {
@@ -169,6 +178,13 @@ pub const Results = struct {
         } else if (currency.parse(query)) |_| {
             // Answer / note filled by the caller from a live rate (or a status).
             r.push(.{ .kind = .currency });
+        } else if (units.parse(query)) |cv| {
+            // Offline, so the math row: it copies as math does.
+            r.answer = units.amount(&r.answer_buf, cv.value, cv.to);
+            r.hex = cv.to.name;
+            r.from = units.source(&r.from_buf, &cv);
+            r.from_name = cv.fromName();
+            r.push(.{ .kind = .calc });
         }
         var ranked: [max_apps]search.Ranked = undefined;
         const n = search.rankApps(query, ix, boost, &ranked);
@@ -264,6 +280,13 @@ pub const Results = struct {
         return name;
     }
 };
+
+/// What Return on the math row copies for `query`: the number as shown,
+/// ungrouped, without its unit.
+pub fn copied(buf: []u8, query: []const u8) ?[]const u8 {
+    if (calc.eval(query)) |v| return calc.format(buf, v, false);
+    return units.copy(buf, query);
+}
 
 /// The address a web row opens for `query`.
 pub fn url(buf: []u8, kind: Kind, query: []const u8) []const u8 {
