@@ -102,7 +102,13 @@ pub const Live = struct {
     fn host(l: *Live) view.Host {
         const bind = @import("settings_bind.zig");
         bind.box.ctx = l;
-        return .{ .ctx = l, .open = open, .hide = hide, .resize = resize, .suggest = ask, .rates = askRates, .files = if (mac) @import("files_live.zig").askFiles else null, .preview = if (mac) showPage else null, .install_browse = if (mac) installBrowseHook else null, .settings = &bind.box };
+        return .{ .ctx = l, .open = open, .hide = hide, .resize = resize, .suggest = ask, .rates = askRates, .files = if (mac) @import("files_live.zig").askFiles else null, .preview = if (mac) showPage else null, .install_browse = if (mac) installBrowseHook else null, .settings = &bind.box, .system = systemCommand };
+    }
+
+    /// A system command's row (system_actions.zig does it).
+    fn systemCommand(ctx: *anyopaque, id: @import("system_commands.zig").Id) void {
+        const l: *Live = @ptrCast(@alignCast(ctx));
+        @import("system_actions.zig").run(l.app.io, id);
     }
 
     fn installBrowseHook(ctx: *anyopaque) void {
@@ -714,6 +720,7 @@ pub fn main(init: std.process.Init) !void {
         s.searches_out = std.mem.eql(u8, v, "1");
     }
     @import("settings_bind.zig").load(&s, kv, init.gpa);
+    @import("system_commands.zig").load(kv, init.gpa);
     live.refreshBrowse();
     s.reveal();
     // The rows first, so a snapshot is as tall as the panel.

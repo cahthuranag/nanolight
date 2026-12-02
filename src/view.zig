@@ -19,6 +19,8 @@ const settings_view = @import("settings_view.zig");
 const SettingsHost = @import("settings_host.zig").SettingsHost;
 const browse = @import("browse.zig");
 const browse_install = @import("browse_install.zig");
+const system = @import("system_commands.zig");
+const system_view = @import("system_view.zig");
 const Row = results.Row;
 
 /// What the panel asks of whatever shows it (the window, or the film).
@@ -41,6 +43,8 @@ pub const Host = struct {
     install_browse: ?*const fn (ctx: *anyopaque) void = null,
     /// Settings callbacks; without them, changes are not persisted.
     settings: ?*const SettingsHost = null,
+    /// Does a command of the computer's own (system_actions.zig).
+    system: ?*const fn (ctx: *anyopaque, id: system.Id) void = null,
 };
 
 pub const width: f32 = 680;
@@ -149,6 +153,8 @@ pub const Nanolight = struct {
     browse_on: bool = true,
     browse_installer: ?*const browse_install.State = null,
     browse_url_buf: [browse.max_url_len]u8 = undefined,
+    /// "Restart?", asked in the panel in place of the rows (system_view.zig).
+    confirm: system_view.Confirm = .{},
 
     pub fn useBrowse(s: *const Nanolight) bool {
         return s.browse_installed and s.browse_on;
@@ -170,6 +176,7 @@ pub const Nanolight = struct {
     pub fn reveal(s: *Nanolight) void {
         s.back();
         s.settings_ui.hide();
+        s.confirm.id = null;
         s.shown +%= 1;
         // Suggestions follow what was opened since.
         s.built = 1;
@@ -182,6 +189,7 @@ pub const Nanolight = struct {
     pub fn height(s: *const Nanolight) f32 {
         if (s.settings_ui.open) return settings_view.height;
         if (s.ext) |e| if (e.open) return e.height();
+        if (s.confirm.id != null) return system_view.height;
         if (s.previewing) return max_height;
         return rows_height;
     }
@@ -222,6 +230,7 @@ pub const Nanolight = struct {
         if (s.settings_ui.open) return s.settings_ui.inPanel(c, s, p);
         // A Raycast extension's command, while it runs (raycast_view.zig).
         if (s.ext) |e| if (e.open) return e.panel(c, s, p);
+        if (s.confirm.id) |id| return system_view.panel(c, s, p, id);
 
         s.keys(c);
         const submitted = s.header(c, p);
@@ -484,6 +493,10 @@ pub const Nanolight = struct {
                 ui.richText(c, pane.name, s.highlight(i, r, p), .{ .size = 13.5, .weight = .medium, .color = p.text.alpha(0.82) });
                 ui.text(c, "System Settings", .{ .size = 12, .color = p.sub.alpha(0.8) });
             },
+            .system => {
+                ui.richText(c, system.all[r.app].name, s.highlight(i, r, p), .{ .size = 13.5, .weight = .medium, .color = p.text.alpha(0.82) });
+                ui.text(c, "System", .{ .size = 12, .color = p.sub.alpha(0.8) });
+            },
             .file => files_view.row(s, c, p, i, r),
             .browse_tab => {
                 const hit = s.res.browse_hits[r.hit];
@@ -555,6 +568,7 @@ pub const Nanolight = struct {
                 .app, .file, .settings, .pane, .browse_bookmark => "Open",
                 .browse_tab => "Switch",
                 .install_browse => "Install",
+                .system => "Run",
                 else => "Go",
             };
             ui.text(c, act, .{ .size = 12, .weight = .medium, .color = p.sub });
@@ -587,6 +601,7 @@ pub const Nanolight = struct {
             ui.text(c, "𝕏", .{ .size = 15, .weight = .bold, .color = p.text });
             return;
         }
+        if (r.kind == .system) return ui.icon(c, system.all[r.app].icon, .{ .size = 13, .weight = .medium, .color = p.text });
         ui.icon(c, switch (r.kind) {
             .calc => "plus.forwardslash.minus",
             .currency => "plus.forwardslash.minus",
@@ -704,6 +719,7 @@ pub const Nanolight = struct {
             .search_web => s.search(s.query.text(), !s.searches_out),
             .settings => s.openSettings(),
             .pane => s.go(@import("settings_panes.zig").urls[r.app]),
+            .system => system_view.activate(s, system.all[r.app].id),
             .suggest => {
                 // Its words fill the field, as a search box's would.
                 s.query.set(s.web.get(r.web));

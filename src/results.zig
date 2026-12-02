@@ -12,6 +12,7 @@ const calc = @import("calc.zig");
 const currency = @import("currency.zig");
 const units = @import("units.zig");
 const panes = @import("settings_panes.zig");
+const system = @import("system_commands.zig");
 const browse = @import("browse.zig");
 const mac = @import("builtin").os.tag == .macos;
 const Index = @import("apps.zig").Index;
@@ -42,6 +43,8 @@ pub const Kind = enum {
     settings,
     /// A pane of System Settings (`Row.app` its place in settings_panes.zig).
     pane,
+    /// A command of the computer's own (`Row.app` its place in system_commands.zig).
+    system,
 
     /// The row's kind as its trailing label shows it.
     pub fn label(k: Kind) []const u8 {
@@ -57,6 +60,7 @@ pub const Kind = enum {
             .install_browse => "Browser",
             .settings => "Nanolight",
             .pane => "System Settings",
+            .system => "System",
             .ask_grok, .ask_claude, .search_x, .search_web, .suggest => "Web",
         };
     }
@@ -75,6 +79,7 @@ pub const Kind = enum {
             .install_browse => "Install browse",
             .settings => "Open Settings",
             .pane => "Open in System Settings",
+            .system => "Run Command",
             .ask_grok => "Ask Grok",
             .ask_claude => "Ask Claude",
             .search_x => "Search X",
@@ -90,6 +95,7 @@ pub const Kind = enum {
             .browse_tab, .browse_bookmark, .browse_bang, .install_browse => "browse",
             .settings => "Nanolight",
             .pane => "System Settings",
+            .system => "System",
             .search_web, .suggest => "Google",
             .ask_browse, .ask_grok, .ask_claude, .search_x => "Ask & Search",
         };
@@ -196,6 +202,8 @@ pub const Results = struct {
         }
         var pane_rows: [max_panes]search.Ranked = undefined;
         const np = if (settings) 0 else panes.rank(query, &pane_rows);
+        var sys_rows: [system.max_rows]search.Ranked = undefined;
+        const ns = if (settings) 0 else system.rank(query, &sys_rows);
         const browse_active = r.browse_installed and r.browse_on;
         const empty_browse: browse.Index = .{ .gpa = undefined };
         if (browse_active) {
@@ -209,7 +217,7 @@ pub const Results = struct {
         // One row pays for each section head beyond the original three, so
         // a full list stays one length.
         const heads: usize = 2 + @as(usize, @intFromBool(n > 0)) + @as(usize, @intFromBool(np > 0)) +
-            @as(usize, @intFromBool(settings)) + @as(usize, @intFromBool(found.n > 0)) +
+            @as(usize, @intFromBool(settings)) + @as(usize, @intFromBool(found.n > 0)) + @as(usize, @intFromBool(ns > 0)) +
             @as(usize, @intFromBool(has_browse_sec));
         const limit = max_rows -| (heads -| 3);
         // The web rows that always follow the apps: Google, Ask Codegraff (when browse
@@ -217,13 +225,15 @@ pub const Results = struct {
         const handoffs: usize = 3 + @as(usize, @intFromBool(r.claude)) + @as(usize, @intFromBool(browse_active));
         const fixed = handoffs + @as(usize, @intFromBool(settings)) + @as(usize, @intFromBool(r.browse_bang != null)) + @as(usize, @intFromBool(install_hit));
         const first_pane: usize = @intFromBool(np > 0);
+        const first_sys: usize = @intFromBool(ns > 0);
         const file_row: usize = @intFromBool(found.n > 0);
         const first_browse: usize = @intFromBool(r.browse_n > 0);
-        // Apps come first. Panes, browse hits, and files each claim a row if present.
-        const app_count = @min(n, limit -| fixed -| first_pane -| file_row -| first_browse);
-        const pane_count = @min(np, limit -| fixed -| file_row -| first_browse -| app_count);
-        const browse_count = @min(r.browse_n, limit -| fixed -| file_row -| app_count -| pane_count);
-        const count = @min(found.n, limit -| fixed -| app_count -| pane_count -| browse_count);
+        // Apps come first. Commands, panes, browse hits, and files each claim a row if present.
+        const app_count = @min(n, limit -| fixed -| first_sys -| first_pane -| file_row -| first_browse);
+        const sys_count = @min(ns, limit -| fixed -| first_pane -| file_row -| first_browse -| app_count);
+        const pane_count = @min(np, limit -| fixed -| file_row -| first_browse -| app_count -| sys_count);
+        const browse_count = @min(r.browse_n, limit -| fixed -| file_row -| app_count -| sys_count -| pane_count);
+        const count = @min(found.n, limit -| fixed -| app_count -| sys_count -| pane_count -| browse_count);
         // An exact path leads, with its siblings under one Files head.
         if (found.exact) for (0..count) |i| {
             r.push(.{ .kind = .file, .file = @intCast(i), .match = found.entries[i].match });
@@ -231,6 +241,7 @@ pub const Results = struct {
         if (r.browse_bang != null) r.push(.{ .kind = .browse_bang });
         if (install_hit) r.push(.{ .kind = .install_browse });
         for (ranked[0..app_count]) |x| r.push(.{ .kind = .app, .app = x.index, .match = x.match });
+        for (sys_rows[0..sys_count]) |x| r.push(.{ .kind = .system, .app = x.index, .match = x.match });
         // "settings" / "preferences": Nanolight's own screen, right under
         // the apps: Return still opens System Settings, a key away from this.
         if (settings) r.push(.{ .kind = .settings });
@@ -295,7 +306,7 @@ pub fn url(buf: []u8, kind: Kind, query: []const u8) []const u8 {
         .ask_claude => "https://claude.ai/new?q=",
         .search_x => "https://x.com/search?f=live&q=",
         .search_web, .suggest => "https://www.google.com/search?q=",
-        .calc, .currency, .app, .file, .settings, .pane, .browse_tab, .browse_bookmark, .browse_bang, .ask_browse, .install_browse => return "",
+        .calc, .currency, .app, .file, .settings, .pane, .system, .browse_tab, .browse_bookmark, .browse_bang, .ask_browse, .install_browse => return "",
     };
     var w: std.Io.Writer = .fixed(buf);
     w.writeAll(base) catch return "";

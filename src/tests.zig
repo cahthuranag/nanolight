@@ -21,6 +21,8 @@ test {
     _ = @import("apps.zig");
     _ = @import("shortcut.zig");
     _ = @import("settings_panes.zig");
+    _ = @import("system_commands.zig");
+    _ = @import("tests_system.zig");
     _ = @import("raycast_model.zig");
     _ = @import("raycast.zig");
     _ = @import("raycast_view.zig");
