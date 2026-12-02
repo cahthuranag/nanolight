@@ -73,7 +73,7 @@ pub fn tile(s: *Nanolight, c: *ui.Context, p: Palette, r: Row) void {
 pub fn rebuild(s: *Nanolight) void {
     const q = std.mem.trim(u8, s.query.text(), " \t\r\n");
     if (@import("builtin").os.tag == .macos and s.files_on and
-        (files.isPath(q) or (files.eligible(q) and @import("calc.zig").eval(q) == null and @import("units.zig").parse(q) == null)))
+        (files.isPath(q) or (files.eligible(q) and @import("calc.zig").eval(q) == null and @import("units.zig").parse(q) == null and !s.continues(q))))
     {
         s.found.filter(q);
         if (s.host) |host| if (host.files) |ask| ask(host.ctx, q);

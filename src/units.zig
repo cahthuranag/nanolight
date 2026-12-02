@@ -287,6 +287,31 @@ pub fn parse(query: []const u8) ?Conversion {
     return null;
 }
 
+/// `amount` of `from`, an answer already had, taken on to the unit `query`
+/// names after a join: "to ft", "in cm", "→ km". The join is needed: "ft"
+/// alone stays a search.
+pub fn onward(query: []const u8, amount_in: f64, from_in: *const Unit) ?Conversion {
+    const s = std.mem.trim(u8, query, " \t=?");
+    const rest = for (joins) |w| {
+        if (s.len <= w.len or !std.ascii.eqlIgnoreCase(s[0..w.len], w)) continue;
+        if (std.ascii.isAlphabetic(w[0]) and s[w.len] != ' ' and s[w.len] != '\t') continue;
+        break std.mem.trim(u8, s[w.len..], " \t");
+    } else return null;
+    var to = whole(rest) orelse return null;
+    var from = from_in;
+    if (to.dim != from.dim) {
+        if (to.dim == .volume) from = fluid(from);
+        if (from.dim == .volume) to = fluid(to);
+    }
+    if (to.dim != from.dim or to == from) return null;
+    var cv: Conversion = .{ .to = to, .value = 0 };
+    cv.parts[0] = .{ .amount = amount_in, .unit = from };
+    cv.n = 1;
+    cv.value = convert(cv.slice(), to);
+    if (std.math.isNan(cv.value) or std.math.isInf(cv.value)) return null;
+    return cv;
+}
+
 /// `s` as the unit converted to, all of it: "cm", "in cm", "to km/h".
 fn target(s: []const u8) ?*const Unit {
     for (joins) |w| {

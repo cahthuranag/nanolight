@@ -1,6 +1,7 @@
 //! The math row: the expression, an arrow, the answer, each over a small
 //! label; the answer's says Copied once it is. A unit conversion shows the
-//! amount typed and the answer, each over its unit's name.
+//! amount typed and the answer, each over its unit's name; math that goes
+//! on from the last answer, the whole of it ("3,072 × 2").
 const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
@@ -17,7 +18,8 @@ pub fn draw(c: *ui.Context, p: anytype, query: []const u8, res: anytype, copied:
     {
         const l = ui.div(c).column().w(half).itemsCenter().gap(6);
         defer l.end();
-        const typed = if (units) res.from else std.mem.trim(u8, query, " =");
+        // Math that went on from the last answer shows it written in.
+        const typed = if (units) res.from else if (res.expr.len > 0) res.expr else std.mem.trim(u8, query, " =");
         ui.text(c, typed, .{ .size = fit(typed, 20), .weight = .medium, .color = p.text.alpha(0.8), .tabular = true });
         chip(c, p, if (units) res.from_name else "Expression", null, 1);
     }

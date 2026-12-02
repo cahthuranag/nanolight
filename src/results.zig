@@ -11,6 +11,7 @@ const files = @import("files.zig");
 const calc = @import("calc.zig");
 const currency = @import("currency.zig");
 const units = @import("units.zig");
+const carry = @import("carry.zig");
 const panes = @import("settings_panes.zig");
 const system = @import("system_commands.zig");
 const browse = @import("browse.zig");
@@ -149,6 +150,14 @@ pub const Results = struct {
     from_buf: [64]u8 = undefined,
     from: []const u8 = "",
     from_name: []const u8 = "",
+    /// Math that went on from the last answer, written out for the card
+    /// ("3,072 × 2"); empty when the card shows the query as typed.
+    expr_buf: [128]u8 = undefined,
+    expr: []const u8 = "",
+    /// What a continuation goes on from (carry.zig), set by the panel.
+    base: ?carry.Last = null,
+    /// The math row's answer as it would be carried on: its value and unit.
+    value: carry.Last = .{ .value = 0 },
 
     pub fn slice(r: *const Results) []const Row {
         return r.rows[0..r.n];
@@ -168,30 +177,26 @@ pub const Results = struct {
         r.browse_bang = null;
         r.from = "";
         r.from_name = "";
+        r.expr = "";
         const query = std.mem.trim(u8, query_in, " ");
         r.suggested = query.len == 0;
         if (query.len == 0) {
             for (suggestions[0..@min(suggestions.len, max_apps)]) |i| r.push(.{ .kind = .app, .app = i });
             return;
         }
-        if (calc.eval(query)) |v| {
-            r.answer = calc.format(&r.answer_buf, v, true);
-            r.hex = if (v >= 0 and v < 1e15 and v == @round(v))
-                std.fmt.bufPrint(&r.hex_buf, "0x{X}", .{@as(u64, @intFromFloat(v))}) catch ""
-            else
-                "";
-            r.push(.{ .kind = .calc });
+        // Going on from the last answer: first when it starts with an
+        // operator ("+ 5 * 2"), else only when nothing else answers ("-5").
+        const cont = if (r.base) |b| carry.resolve(query, b, &r.expr_buf) else null;
+        if (cont != null and carry.leads(query)) {
+            r.carried(cont.?);
+        } else if (calc.eval(query)) |v| {
+            r.math(v);
         } else if (currency.parse(query)) |_| {
             // Answer / note filled by the caller from a live rate (or a status).
             r.push(.{ .kind = .currency });
         } else if (units.parse(query)) |cv| {
-            // Offline, so the math row: it copies as math does.
-            r.answer = units.amount(&r.answer_buf, cv.value, cv.to);
-            r.hex = cv.to.name;
-            r.from = units.source(&r.from_buf, &cv);
-            r.from_name = cv.fromName();
-            r.push(.{ .kind = .calc });
-        }
+            r.conversion(&cv);
+        } else if (cont) |k| r.carried(k);
         var ranked: [max_apps]search.Ranked = undefined;
         const n = search.rankApps(query, ix, boost, &ranked);
         const settings = isSettings(query);
@@ -268,6 +273,36 @@ pub const Results = struct {
         r.push(.{ .kind = .search_x });
     }
 
+    fn math(r: *Results, v: f64) void {
+        r.answer = calc.format(&r.answer_buf, v, true);
+        r.hex = if (v >= 0 and v < 1e15 and v == @round(v))
+            std.fmt.bufPrint(&r.hex_buf, "0x{X}", .{@as(u64, @intFromFloat(v))}) catch ""
+        else
+            "";
+        r.value = .{ .value = v };
+        r.push(.{ .kind = .calc });
+    }
+
+    /// Offline, so the math row: it copies as math does.
+    fn conversion(r: *Results, cv: *const units.Conversion) void {
+        r.answer = units.amount(&r.answer_buf, cv.value, cv.to);
+        r.hex = cv.to.name;
+        r.from = units.source(&r.from_buf, cv);
+        r.from_name = cv.fromName();
+        r.value = .{ .value = cv.value, .unit = cv.to };
+        r.push(.{ .kind = .calc });
+    }
+
+    fn carried(r: *Results, k: carry.Carried) void {
+        switch (k.answer) {
+            .math => |v| {
+                r.math(v);
+                r.expr = k.expr;
+            },
+            .conversion => |cv| r.conversion(&cv),
+        }
+    }
+
     /// "settings" and "preferences", the words people type for this.
     fn isSettings(query: []const u8) bool {
         if (std.ascii.eqlIgnoreCase(query, "settings") or std.ascii.eqlIgnoreCase(query, "preferences")) return true;
@@ -292,8 +327,9 @@ pub const Results = struct {
     }
 };
 
-/// What Return on the math row copies for `query`: the number as shown,
-/// ungrouped, without its unit.
+/// What Return on the math row copies for `query` alone (no last answer to
+/// go on from): the number as shown, ungrouped, without its unit, as
+/// carry.plain gives `Results.value`.
 pub fn copied(buf: []u8, query: []const u8) ?[]const u8 {
     if (calc.eval(query)) |v| return calc.format(buf, v, false);
     return units.copy(buf, query);

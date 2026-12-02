@@ -21,6 +21,7 @@ const browse = @import("browse.zig");
 const browse_install = @import("browse_install.zig");
 const system = @import("system_commands.zig");
 const system_view = @import("system_view.zig");
+const carry = @import("carry.zig");
 const Row = results.Row;
 
 /// What the panel asks of whatever shows it (the window, or the film).
@@ -155,6 +156,19 @@ pub const Nanolight = struct {
     browse_url_buf: [browse.max_url_len]u8 = undefined,
     /// "Restart?", asked in the panel in place of the rows (system_view.zig).
     confirm: system_view.Confirm = .{},
+    /// The last answer taken, by Return or Tab, which the next calculation
+    /// can go on from (carry.zig). In memory only: it outlives hiding the
+    /// panel, not quitting, and is never written or synced.
+    last: ?carry.Last = null,
+    /// What the query goes on from: `last` as it was when the query was
+    /// typed, so taking an answer, or showing the panel again, doesn't
+    /// change the one on screen ("* 2" stays 3,072 × 2).
+    base: ?carry.Last = null,
+    base_for: u64 = 0,
+    /// The answer Tab put in the field, as it was put: not asked of Google.
+    carried: u64 = 0,
+    /// The caret was at the end of the query, nothing selected, last frame.
+    at_end: bool = false,
 
     pub fn useBrowse(s: *const Nanolight) bool {
         return s.browse_installed and s.browse_on;
@@ -282,9 +296,19 @@ pub const Nanolight = struct {
         if (c.shortcut(.{ .key = ',', .cmd = true })) return s.openSettings();
         // ⌘↩: a search in the browser rather than in the panel.
         if (c.shortcut(.{ .key = S.enter, .cmd = true })) s.activateOut(c);
-        // Tab takes the faint completion, as → does.
+        // Tab takes the faint completion, as → does; on an answer, both put
+        // its number in the field to type on from (no completion is drawn
+        // there, so neither key meant anything on it before).
         const more = s.completion();
-        if (!files_view.takeOnTab(s, c) and more.len > 0 and c.shortcut(.{ .key = S.tab })) s.take(more);
+        if (!files_view.takeOnTab(s, c)) {
+            if (s.answer()) |a| {
+                if (c.shortcut(.{ .key = S.tab })) s.carryOn(a);
+                if (s.rightAtEnd(c)) {
+                    c.input.ops = &.{};
+                    s.carryOn(a);
+                }
+            } else if (more.len > 0 and c.shortcut(.{ .key = S.tab })) s.take(more);
+        }
         const n = s.res.n;
         if (c.shortcut(.{ .key = S.down }) or c.shortcut(.{ .key = 'n', .ctrl = true })) {
             if (n > 0) s.sel = (s.sel + 1) % n;
@@ -317,7 +341,47 @@ pub const Nanolight = struct {
             .placeholder_color = p.sub.alpha(0.75),
             .color = p.text,
         });
+        // As shown the query is all selected (`revealed`): → only collapses it.
+        s.at_end = r.caret == s.query.text().len and std.hash.Wyhash.hash(0, s.query.text()) != s.revealed;
         return r.submitted;
+    }
+
+    /// The selected row's answer, as it would be carried on: the math row's,
+    /// or a currency row's once its rate is in.
+    fn answer(s: *const Nanolight) ?carry.Last {
+        if (s.res.n == 0) return null;
+        return switch (s.res.rows[@min(s.sel, s.res.n - 1)].kind) {
+            .calc => s.res.value,
+            .currency => if (s.fx) |a| .{ .value = a.value } else null,
+            else => null,
+        };
+    }
+
+    /// → alone this frame, the caret at the end with nothing selected, as
+    /// the field takes a completion.
+    fn rightAtEnd(s: *const Nanolight, c: *ui.Context) bool {
+        const ops = c.input.ops;
+        if (!s.at_end or ops.len != 1) return false;
+        return switch (ops[0]) {
+            .command => |cmd| cmd == .move_right,
+            else => false,
+        };
+    }
+
+    /// The answer's number in the field, as Return copies it, the caret
+    /// after it: the next calculation starts from it. It is the last answer now.
+    fn carryOn(s: *Nanolight, a: carry.Last) void {
+        s.last = a;
+        var buf: [64]u8 = undefined;
+        const t = carry.plain(&buf, a);
+        s.query.set(t);
+        s.carried = std.hash.Wyhash.hash(0, t);
+    }
+
+    /// `q` goes on from the last answer, or is the answer Tab put there:
+    /// math of the user's own, not words for Google or the files.
+    pub fn continues(s: *const Nanolight, q: []const u8) bool {
+        return std.hash.Wyhash.hash(0, q) == s.carried or carry.continues(q, s.base);
     }
 
     /// What the query is the start of, drawn faintly after the caret; →
@@ -361,6 +425,13 @@ pub const Nanolight = struct {
         s.built = h;
         // "Copied" was the last answer's: new words end it at once.
         s.copied_at = -10;
+        // New words go on from the newest answer taken; the same words
+        // (shown again) from the one they did.
+        if (h != s.base_for) {
+            s.base = s.last;
+            s.base_for = h;
+        }
+        if (h != s.carried) s.carried = 0;
         files_view.rebuild(s);
         const was = s.web;
         s.web.n = 0;
@@ -378,7 +449,7 @@ pub const Nanolight = struct {
                 } else s.fx_failed = true;
             } else s.fx_failed = true;
         }
-        if (s.host) |host| if (host.suggest) |ask| if (s.suggest_on and suggest.eligible(q) and @import("calc.zig").eval(q) == null and @import("currency.zig").parse(q) == null and @import("units.zig").parse(q) == null) {
+        if (s.host) |host| if (host.suggest) |ask| if (s.suggest_on and suggest.eligible(q) and @import("calc.zig").eval(q) == null and @import("currency.zig").parse(q) == null and @import("units.zig").parse(q) == null and !s.continues(q)) {
             if (!s.cache.lookup(q, &s.web)) {
                 answers.hold(&s.web, &was, q);
                 ask(host.ctx, q);
@@ -399,6 +470,7 @@ pub const Nanolight = struct {
         s.res.claude = s.claude_on;
         s.res.browse_installed = s.browse_installed;
         s.res.browse_on = s.browse_on;
+        s.res.base = s.base;
         s.res.buildWithBrowse(s.query.text(), s.index, sug[0..ns], s.web.slices(&web), &s.found, s.browse_index);
         if (s.res.n > 0 and s.res.rows[0].kind == .currency) {
             if (s.fx) |a| {
@@ -673,6 +745,11 @@ pub const Nanolight = struct {
         ui.text(c, s.res.rows[@min(s.sel, s.res.n - 1)].kind.action(), .{ .size = 12, .weight = .medium, .color = p.text.alpha(0.85) });
         font.kbd(c, "↩");
         ui.div(c).w(1).h(14).bg(p.hair).end();
+        if (s.answer() != null) {
+            ui.text(c, "Use Answer", .{ .size = 12, .color = p.sub.alpha(0.8) });
+            font.kbd(c, "⇥");
+            ui.div(c).w(1).h(14).bg(p.hair).end();
+        }
         ui.text(c, "Close", .{ .size = 12, .color = p.sub.alpha(0.8) });
         font.kbd(c, "esc");
     }
@@ -682,16 +759,13 @@ pub const Nanolight = struct {
         if (s.res.n == 0) return;
         const r = s.res.rows[@min(s.sel, s.res.n - 1)];
         switch (r.kind) {
-            .calc => {
+            // The panel stays, the calculation on it, and the answer is
+            // the last one: the next can go on from it.
+            .calc, .currency => {
+                const a = s.answer() orelse return;
                 var buf: [64]u8 = undefined;
-                c.clipboard.write(c.clipboard.ctx, results.copied(&buf, s.query.text()) orelse return);
-                s.copied_at = c.time;
-                return;
-            },
-            .currency => {
-                const a = s.fx orelse return;
-                var buf: [64]u8 = undefined;
-                c.clipboard.write(c.clipboard.ctx, @import("currency.zig").format(&buf, a.value, false));
+                c.clipboard.write(c.clipboard.ctx, carry.plain(&buf, a));
+                s.last = a;
                 s.copied_at = c.time;
                 return;
             },

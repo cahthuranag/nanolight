@@ -12,7 +12,9 @@ test {
     _ = @import("calc.zig");
     _ = @import("currency.zig");
     _ = @import("units.zig");
+    _ = @import("carry.zig");
     _ = @import("tests_units.zig");
+    _ = @import("tests_carry.zig");
     _ = @import("results.zig");
     _ = @import("suggest.zig");
     _ = @import("promo_camera.zig");
