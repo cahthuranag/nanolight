@@ -102,7 +102,13 @@ pub const Live = struct {
     fn host(l: *Live) view.Host {
         const bind = @import("settings_bind.zig");
         bind.box.ctx = l;
-        return .{ .ctx = l, .open = open, .hide = hide, .resize = resize, .suggest = ask, .rates = askRates, .files = if (mac) @import("files_live.zig").askFiles else null, .preview = if (mac) showPage else null, .install_browse = if (mac) installBrowseHook else null, .settings = &bind.box };
+        return .{ .ctx = l, .open = open, .hide = hide, .resize = resize, .suggest = ask, .rates = askRates, .files = if (mac) @import("files_live.zig").askFiles else null, .preview = if (mac) showPage else null, .install_browse = if (mac) installBrowseHook else null, .settings = &bind.box, .system = systemCommand };
+    }
+
+    /// A system command's row (system_actions.zig does it).
+    fn systemCommand(ctx: *anyopaque, id: @import("system_commands.zig").Id) void {
+        const l: *Live = @ptrCast(@alignCast(ctx));
+        @import("system_actions.zig").run(l.app.io, id);
     }
 
     fn installBrowseHook(ctx: *anyopaque) void {
@@ -142,7 +148,7 @@ pub const Live = struct {
         const l: *Live = @ptrCast(@alignCast(ctx));
         const ix = l.s.index;
         var list: std.ArrayList(@import("settings.zig").Launch) = .empty;
-        for (ix.apps.items, ix.launches.items) |a, n| if (n > 0) list.append(arena, .{ .name = a.name, .path = a.path, .count = n }) catch break;
+        for (ix.apps.items, ix.launches.items, ix.warm.items) |a, n, w| if (n > 0) list.append(arena, .{ .name = a.name, .path = a.path, .count = n, .warm = w }) catch break;
         var at: i64 = 0;
         if (l.kv.get(arena, sync_at_key) catch null) |v| at = std.fmt.parseInt(i64, v, 10) catch 0;
         const name = arena.create([32]u8) catch return .{ .hotkey = "cmd_space", .suggest = l.s.suggest_on, .at = at, .launches = list.items };
@@ -162,15 +168,7 @@ pub const Live = struct {
             l.s.suggest_on = st.suggest;
             l.kv.set(suggest_key, if (st.suggest) "1" else "0") catch {};
         }
-        const ix = l.s.index;
-        for (st.launches) |la| {
-            const i = if (la.path.len > 0)
-                ix.findPath(la.path) orelse ix.find(la.name)
-            else
-                ix.find(la.name);
-            if (i) |idx| ix.launches.items[idx] = @max(ix.launches.items[idx], la.count);
-        }
-        ix.save(l.kv);
+        l.s.index.synced(st.launches, l.kv);
         l.s.built = 1;
         l.menu();
         if (l.window) |w| w.redraw();
@@ -714,6 +712,7 @@ pub fn main(init: std.process.Init) !void {
         s.searches_out = std.mem.eql(u8, v, "1");
     }
     @import("settings_bind.zig").load(&s, kv, init.gpa);
+    @import("system_commands.zig").load(kv, init.gpa);
     live.refreshBrowse();
     s.reveal();
     // The rows first, so a snapshot is as tall as the panel.

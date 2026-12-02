@@ -5,7 +5,15 @@
 //!
 //! Two Macs merge, never overwrite: the key and the suggestions go with
 //! whichever Mac changed them last (`at`), and each app keeps the higher
-//! count of the two, so what you open most anywhere comes up first.
+//! count of the two, so what you open most anywhere comes up first, and
+//! the later `warm` (what it was used lately, learn.zig).
+//!
+//! Still `v` 1: copies from before `warm` (0.2.16 and older) take a record
+//! only of that version, and pass over fields they don't know, `warm`
+//! among them. They merge and rank by the counts, still kept and counted
+//! here, and send records without `warm`; one of those reads here as
+//! "nothing known" (0), so this Mac's `warm`s stay and go back up with its
+//! next push. Which text opened which app (learn.zig `Picks`) isn't synced.
 const std = @import("std");
 
 pub const Launch = struct {
@@ -13,6 +21,9 @@ pub const Launch = struct {
     /// Stable across locales; empty in older synced records.
     path: []const u8 = "",
     count: u16,
+    /// learn.zig's: how much and how lately it was opened. 0 in records
+    /// from copies that don't keep it.
+    warm: i64 = 0,
 };
 
 pub const Settings = struct {
@@ -51,6 +62,7 @@ pub fn merge(arena: std.mem.Allocator, local: Settings, remote: Settings, prefer
         for (list.items) |*have| {
             if (launchSame(have.*, l)) {
                 have.count = @max(have.count, l.count);
+                have.warm = @max(have.warm, l.warm);
                 if (have.path.len == 0 and l.path.len > 0) have.path = l.path;
                 break;
             }
@@ -71,7 +83,7 @@ pub fn merge(arena: std.mem.Allocator, local: Settings, remote: Settings, prefer
 /// Whether the two say the same.
 pub fn same(a: Settings, b: Settings) bool {
     if (!std.mem.eql(u8, a.hotkey, b.hotkey) or a.suggest != b.suggest or a.at != b.at or a.launches.len != b.launches.len) return false;
-    for (a.launches, b.launches) |x, y| if (x.count != y.count or !launchSame(x, y)) return false;
+    for (a.launches, b.launches) |x, y| if (x.count != y.count or x.warm != y.warm or !launchSame(x, y)) return false;
     return true;
 }
 

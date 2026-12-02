@@ -10,7 +10,10 @@ const search = @import("search.zig");
 const files = @import("files.zig");
 const calc = @import("calc.zig");
 const currency = @import("currency.zig");
+const units = @import("units.zig");
+const carry = @import("carry.zig");
 const panes = @import("settings_panes.zig");
+const system = @import("system_commands.zig");
 const browse = @import("browse.zig");
 const mac = @import("builtin").os.tag == .macos;
 const Index = @import("apps.zig").Index;
@@ -41,6 +44,8 @@ pub const Kind = enum {
     settings,
     /// A pane of System Settings (`Row.app` its place in settings_panes.zig).
     pane,
+    /// A command of the computer's own (`Row.app` its place in system_commands.zig).
+    system,
 
     /// The row's kind as its trailing label shows it.
     pub fn label(k: Kind) []const u8 {
@@ -56,6 +61,7 @@ pub const Kind = enum {
             .install_browse => "Browser",
             .settings => "Nanolight",
             .pane => "System Settings",
+            .system => "System",
             .ask_grok, .ask_claude, .search_x, .search_web, .suggest => "Web",
         };
     }
@@ -74,6 +80,7 @@ pub const Kind = enum {
             .install_browse => "Install browse",
             .settings => "Open Settings",
             .pane => "Open in System Settings",
+            .system => "Run Command",
             .ask_grok => "Ask Grok",
             .ask_claude => "Ask Claude",
             .search_x => "Search X",
@@ -89,6 +96,7 @@ pub const Kind = enum {
             .browse_tab, .browse_bookmark, .browse_bang, .install_browse => "browse",
             .settings => "Nanolight",
             .pane => "System Settings",
+            .system => "System",
             .search_web, .suggest => "Google",
             .ask_browse, .ask_grok, .ask_claude, .search_x => "Ask & Search",
         };
@@ -136,6 +144,20 @@ pub const Results = struct {
     /// A whole answer in hexadecimal too ("0xC00"), else empty.
     hex_buf: [24]u8 = undefined,
     hex: []const u8 = "",
+    /// A unit conversion's side of the card: what was typed read back
+    /// ("5 ft 3 in") over its unit's name; empty for math and currency,
+    /// whose card shows the query.
+    from_buf: [64]u8 = undefined,
+    from: []const u8 = "",
+    from_name: []const u8 = "",
+    /// Math that went on from the last answer, written out for the card
+    /// ("3,072 × 2"); empty when the card shows the query as typed.
+    expr_buf: [128]u8 = undefined,
+    expr: []const u8 = "",
+    /// What a continuation goes on from (carry.zig), set by the panel.
+    base: ?carry.Last = null,
+    /// The math row's answer as it would be carried on: its value and unit.
+    value: carry.Last = .{ .value = 0 },
 
     pub fn slice(r: *const Results) []const Row {
         return r.rows[0..r.n];
@@ -149,27 +171,32 @@ pub const Results = struct {
     }
 
     pub fn buildWithBrowse(r: *Results, query_in: []const u8, ix: *const Index, suggestions: []const u32, web: []const []const u8, found: *const files.List, bix: ?*const browse.Index) void {
-        const boost = ix.launches.items;
+        const boost = ix.boost.items;
         r.n = 0;
         r.browse_n = 0;
         r.browse_bang = null;
+        r.from = "";
+        r.from_name = "";
+        r.expr = "";
         const query = std.mem.trim(u8, query_in, " ");
         r.suggested = query.len == 0;
         if (query.len == 0) {
             for (suggestions[0..@min(suggestions.len, max_apps)]) |i| r.push(.{ .kind = .app, .app = i });
             return;
         }
-        if (calc.eval(query)) |v| {
-            r.answer = calc.format(&r.answer_buf, v, true);
-            r.hex = if (v >= 0 and v < 1e15 and v == @round(v))
-                std.fmt.bufPrint(&r.hex_buf, "0x{X}", .{@as(u64, @intFromFloat(v))}) catch ""
-            else
-                "";
-            r.push(.{ .kind = .calc });
+        // Going on from the last answer: first when it starts with an
+        // operator ("+ 5 * 2"), else only when nothing else answers ("-5").
+        const cont = if (r.base) |b| carry.resolve(query, b, &r.expr_buf) else null;
+        if (cont != null and carry.leads(query)) {
+            r.carried(cont.?);
+        } else if (calc.eval(query)) |v| {
+            r.math(v);
         } else if (currency.parse(query)) |_| {
             // Answer / note filled by the caller from a live rate (or a status).
             r.push(.{ .kind = .currency });
-        }
+        } else if (units.parse(query)) |cv| {
+            r.conversion(&cv);
+        } else if (cont) |k| r.carried(k);
         var ranked: [max_apps]search.Ranked = undefined;
         const n = search.rankApps(query, ix, boost, &ranked);
         const settings = isSettings(query);
@@ -180,6 +207,8 @@ pub const Results = struct {
         }
         var pane_rows: [max_panes]search.Ranked = undefined;
         const np = if (settings) 0 else panes.rank(query, &pane_rows);
+        var sys_rows: [system.max_rows]search.Ranked = undefined;
+        const ns = if (settings) 0 else system.rank(query, &sys_rows);
         const browse_active = r.browse_installed and r.browse_on;
         const empty_browse: browse.Index = .{ .gpa = undefined };
         if (browse_active) {
@@ -193,7 +222,7 @@ pub const Results = struct {
         // One row pays for each section head beyond the original three, so
         // a full list stays one length.
         const heads: usize = 2 + @as(usize, @intFromBool(n > 0)) + @as(usize, @intFromBool(np > 0)) +
-            @as(usize, @intFromBool(settings)) + @as(usize, @intFromBool(found.n > 0)) +
+            @as(usize, @intFromBool(settings)) + @as(usize, @intFromBool(found.n > 0)) + @as(usize, @intFromBool(ns > 0)) +
             @as(usize, @intFromBool(has_browse_sec));
         const limit = max_rows -| (heads -| 3);
         // The web rows that always follow the apps: Google, Ask Codegraff (when browse
@@ -201,13 +230,15 @@ pub const Results = struct {
         const handoffs: usize = 3 + @as(usize, @intFromBool(r.claude)) + @as(usize, @intFromBool(browse_active));
         const fixed = handoffs + @as(usize, @intFromBool(settings)) + @as(usize, @intFromBool(r.browse_bang != null)) + @as(usize, @intFromBool(install_hit));
         const first_pane: usize = @intFromBool(np > 0);
+        const first_sys: usize = @intFromBool(ns > 0);
         const file_row: usize = @intFromBool(found.n > 0);
         const first_browse: usize = @intFromBool(r.browse_n > 0);
-        // Apps come first. Panes, browse hits, and files each claim a row if present.
-        const app_count = @min(n, limit -| fixed -| first_pane -| file_row -| first_browse);
-        const pane_count = @min(np, limit -| fixed -| file_row -| first_browse -| app_count);
-        const browse_count = @min(r.browse_n, limit -| fixed -| file_row -| app_count -| pane_count);
-        const count = @min(found.n, limit -| fixed -| app_count -| pane_count -| browse_count);
+        // Apps come first. Commands, panes, browse hits, and files each claim a row if present.
+        const app_count = @min(n, limit -| fixed -| first_sys -| first_pane -| file_row -| first_browse);
+        const sys_count = @min(ns, limit -| fixed -| first_pane -| file_row -| first_browse -| app_count);
+        const pane_count = @min(np, limit -| fixed -| file_row -| first_browse -| app_count -| sys_count);
+        const browse_count = @min(r.browse_n, limit -| fixed -| file_row -| app_count -| sys_count -| pane_count);
+        const count = @min(found.n, limit -| fixed -| app_count -| sys_count -| pane_count -| browse_count);
         // An exact path leads, with its siblings under one Files head.
         if (found.exact) for (0..count) |i| {
             r.push(.{ .kind = .file, .file = @intCast(i), .match = found.entries[i].match });
@@ -215,6 +246,7 @@ pub const Results = struct {
         if (r.browse_bang != null) r.push(.{ .kind = .browse_bang });
         if (install_hit) r.push(.{ .kind = .install_browse });
         for (ranked[0..app_count]) |x| r.push(.{ .kind = .app, .app = x.index, .match = x.match });
+        for (sys_rows[0..sys_count]) |x| r.push(.{ .kind = .system, .app = x.index, .match = x.match });
         // "settings" / "preferences": Nanolight's own screen, right under
         // the apps: Return still opens System Settings, a key away from this.
         if (settings) r.push(.{ .kind = .settings });
@@ -241,6 +273,36 @@ pub const Results = struct {
         r.push(.{ .kind = .search_x });
     }
 
+    fn math(r: *Results, v: f64) void {
+        r.answer = calc.format(&r.answer_buf, v, true);
+        r.hex = if (v >= 0 and v < 1e15 and v == @round(v))
+            std.fmt.bufPrint(&r.hex_buf, "0x{X}", .{@as(u64, @intFromFloat(v))}) catch ""
+        else
+            "";
+        r.value = .{ .value = v };
+        r.push(.{ .kind = .calc });
+    }
+
+    /// Offline, so the math row: it copies as math does.
+    fn conversion(r: *Results, cv: *const units.Conversion) void {
+        r.answer = units.amount(&r.answer_buf, cv.value, cv.to);
+        r.hex = cv.to.name;
+        r.from = units.source(&r.from_buf, cv);
+        r.from_name = cv.fromName();
+        r.value = .{ .value = cv.value, .unit = cv.to };
+        r.push(.{ .kind = .calc });
+    }
+
+    fn carried(r: *Results, k: carry.Carried) void {
+        switch (k.answer) {
+            .math => |v| {
+                r.math(v);
+                r.expr = k.expr;
+            },
+            .conversion => |cv| r.conversion(&cv),
+        }
+    }
+
     /// "settings" and "preferences", the words people type for this.
     fn isSettings(query: []const u8) bool {
         if (std.ascii.eqlIgnoreCase(query, "settings") or std.ascii.eqlIgnoreCase(query, "preferences")) return true;
@@ -265,6 +327,14 @@ pub const Results = struct {
     }
 };
 
+/// What Return on the math row copies for `query` alone (no last answer to
+/// go on from): the number as shown, ungrouped, without its unit, as
+/// carry.plain gives `Results.value`.
+pub fn copied(buf: []u8, query: []const u8) ?[]const u8 {
+    if (calc.eval(query)) |v| return calc.format(buf, v, false);
+    return units.copy(buf, query);
+}
+
 /// The address a web row opens for `query`.
 pub fn url(buf: []u8, kind: Kind, query: []const u8) []const u8 {
     const base = switch (kind) {
@@ -272,7 +342,7 @@ pub fn url(buf: []u8, kind: Kind, query: []const u8) []const u8 {
         .ask_claude => "https://claude.ai/new?q=",
         .search_x => "https://x.com/search?f=live&q=",
         .search_web, .suggest => "https://www.google.com/search?q=",
-        .calc, .currency, .app, .file, .settings, .pane, .browse_tab, .browse_bookmark, .browse_bang, .ask_browse, .install_browse => return "",
+        .calc, .currency, .app, .file, .settings, .pane, .system, .browse_tab, .browse_bookmark, .browse_bang, .ask_browse, .install_browse => return "",
     };
     var w: std.Io.Writer = .fixed(buf);
     w.writeAll(base) catch return "";

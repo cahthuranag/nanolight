@@ -11,6 +11,10 @@ test {
     _ = @import("search.zig");
     _ = @import("calc.zig");
     _ = @import("currency.zig");
+    _ = @import("units.zig");
+    _ = @import("carry.zig");
+    _ = @import("tests_units.zig");
+    _ = @import("tests_carry.zig");
     _ = @import("results.zig");
     _ = @import("suggest.zig");
     _ = @import("promo_camera.zig");
@@ -19,6 +23,8 @@ test {
     _ = @import("apps.zig");
     _ = @import("shortcut.zig");
     _ = @import("settings_panes.zig");
+    _ = @import("system_commands.zig");
+    _ = @import("tests_system.zig");
     _ = @import("raycast_model.zig");
     _ = @import("raycast.zig");
     _ = @import("raycast_view.zig");
@@ -29,6 +35,8 @@ test {
     _ = @import("tests_files.zig");
     _ = @import("tests_browse.zig");
     _ = @import("tests_rank.zig");
+    _ = @import("learn.zig");
+    _ = @import("tests_learn.zig");
     _ = @import("row_window.zig");
     _ = @import("answers.zig");
     _ = @import("tests_panel.zig");

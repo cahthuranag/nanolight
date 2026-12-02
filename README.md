@@ -79,6 +79,7 @@ cd raycast && npm test              # the Raycast extensions' host
 | `src/view.zig` | The panel: query, rows, footer, keys |
 | `src/results.zig` | What a query lists, in order |
 | `src/search.zig` | Fuzzy matching and ranking, allocation-free |
+| `src/learn.zig` | What ranking learns: use that fades (two-week half-life), and which app was opened for what was typed |
 | `src/calc.zig` | The calculator |
 | `src/currency.zig` | Currency: parse `100 USD to EUR`, Frankfurter/ECB rates |
 | `src/suggest.zig` | Google's completions: the privacy guard, decoding, the cache (after [browse](https://github.com/justrach/browse)) |
