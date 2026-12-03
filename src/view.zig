@@ -46,6 +46,8 @@ pub const Host = struct {
     settings: ?*const SettingsHost = null,
     /// Does a command of the computer's own (system_actions.zig).
     system: ?*const fn (ctx: *anyopaque, id: system.Id) void = null,
+    /// Starts or cancels the explicitly requested macOS network test.
+    speed_test: ?*const fn (ctx: *anyopaque, start: bool) void = null,
 };
 
 pub const width: f32 = 680;
@@ -156,6 +158,10 @@ pub const Nanolight = struct {
     browse_url_buf: [browse.max_url_len]u8 = undefined,
     /// "Restart?", asked in the panel in place of the rows (system_view.zig).
     confirm: system_view.Confirm = .{},
+    /// Apple's speed test, started only when its result row is activated.
+    speed_status: @import("network_quality.zig").Status = .idle,
+    speed_metrics: ?@import("network_quality.zig").Metrics = null,
+    speed_failure: @import("network_quality.zig").Failure = .start_failed,
     /// The last answer taken, by Return or Tab, which the next calculation
     /// can go on from (carry.zig). In memory only: it outlives hiding the
     /// panel, not quitting, and is never written or synced.
@@ -188,6 +194,7 @@ pub const Nanolight = struct {
 
     /// Called as it is shown: the query selected, the keys its own.
     pub fn reveal(s: *Nanolight) void {
+        s.dismissSpeedTest();
         s.back();
         s.settings_ui.hide();
         s.confirm.id = null;
@@ -206,6 +213,7 @@ pub const Nanolight = struct {
         if (s.settings_ui.open) return settings_view.height;
         if (s.ext) |e| if (e.open) return e.height();
         if (s.confirm.id != null) return system_view.height;
+        if (s.speed_status != .idle) return @import("network_quality_view.zig").height;
         if (s.previewing) return max_height;
         return rows_height;
     }
@@ -247,6 +255,13 @@ pub const Nanolight = struct {
         // A Raycast extension's command, while it runs (raycast_view.zig).
         if (s.ext) |e| if (e.open) return e.panel(c, s, p);
         if (s.confirm.id) |id| return system_view.panel(c, s, p, id);
+        if (s.speed_status != .idle) {
+            @import("network_quality_view.zig").keys(s, c);
+            const h = s.follow(s.height());
+            const body = ui.div(c).column().wFull().h(h).clip();
+            defer body.end();
+            return @import("network_quality_view.zig").panel(c, s, p);
+        }
 
         s.keys(c);
         const submitted = s.header(c, p);
@@ -571,6 +586,10 @@ pub const Nanolight = struct {
                 ui.richText(c, system.all[r.app].name, s.highlight(i, r, p), .{ .size = 13.5, .weight = .medium, .color = p.text.alpha(0.82) });
                 ui.text(c, "System", .{ .size = 12, .color = p.sub.alpha(0.8) });
             },
+            .speed_test => {
+                ui.text(c, "Speed Test", .{ .size = 13.5, .weight = .medium, .color = p.text });
+                ui.text(c, "Apple networkQuality · Uses internet data", .{ .size = 12, .color = p.sub.alpha(0.8) });
+            },
             .file => files_view.row(s, c, p, i, r),
             .browse_tab => {
                 const hit = s.res.browse_hits[r.hit];
@@ -642,7 +661,7 @@ pub const Nanolight = struct {
                 .app, .file, .settings, .pane, .browse_bookmark => "Open",
                 .browse_tab => "Switch",
                 .install_browse => "Install",
-                .system => "Run",
+                .speed_test, .system => "Run",
                 else => "Go",
             };
             ui.text(c, act, .{ .size = 12, .weight = .medium, .color = p.sub });
@@ -688,6 +707,7 @@ pub const Nanolight = struct {
             .ask_claude => "sun.max",
             .search_web => "globe",
             .suggest => "magnifyingglass",
+            .speed_test => "speedometer",
             .settings => "gearshape",
             else => "app.dashed",
         }, .{ .size = if (big) 16 else 13, .weight = .medium, .color = p.text });
@@ -798,6 +818,7 @@ pub const Nanolight = struct {
             .settings => s.openSettings(),
             .pane => s.go(@import("settings_panes.zig").urls[r.app]),
             .system => system_view.activate(s, system.all[r.app].id),
+            .speed_test => s.startSpeedTest(),
             .suggest => {
                 // Its words fill the field, as a search box's would.
                 s.query.set(s.web.get(r.web));
@@ -830,8 +851,46 @@ pub const Nanolight = struct {
     }
 
     pub fn openSettings(s: *Nanolight) void {
+        s.dismissSpeedTest();
         s.back();
         s.settings_ui.show();
+    }
+
+    /// Start the selected speed-test row, leaving the query unchanged.
+    pub fn startSpeedTest(s: *Nanolight) void {
+        if (s.speed_status == .running) return;
+        s.speed_metrics = null;
+        s.speed_failure = .start_failed;
+        s.speed_status = .running;
+        const host = s.host orelse {
+            s.speedTestFailed(.unavailable);
+            return;
+        };
+        const start = host.speed_test orelse {
+            s.speedTestFailed(.unavailable);
+            return;
+        };
+        start(host.ctx, true);
+    }
+
+    pub fn speedTestCompleted(s: *Nanolight, metrics: @import("network_quality.zig").Metrics) void {
+        if (s.speed_status != .running) return;
+        s.speed_metrics = metrics;
+        s.speed_status = .complete;
+    }
+
+    pub fn speedTestFailed(s: *Nanolight, failure: @import("network_quality.zig").Failure) void {
+        if (s.speed_status != .running) return;
+        s.speed_metrics = null;
+        s.speed_failure = failure;
+        s.speed_status = .failed;
+    }
+
+    pub fn dismissSpeedTest(s: *Nanolight) void {
+        if (s.speed_status == .idle) return;
+        s.speed_status = .idle;
+        s.speed_metrics = null;
+        if (s.host) |h| if (h.speed_test) |stop| stop(h.ctx, false);
     }
 
     /// The rows again, the page gone.

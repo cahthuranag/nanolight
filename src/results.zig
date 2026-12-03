@@ -10,6 +10,7 @@ const search = @import("search.zig");
 const files = @import("files.zig");
 const calc = @import("calc.zig");
 const currency = @import("currency.zig");
+const network_quality = @import("network_quality.zig");
 const units = @import("units.zig");
 const carry = @import("carry.zig");
 const panes = @import("settings_panes.zig");
@@ -40,6 +41,8 @@ pub const Kind = enum {
     search_web,
     /// One of Google's completions (`Row.web`).
     suggest,
+    /// Apple's built-in network test, when explicitly requested on macOS.
+    speed_test,
     /// Nanolight's own Settings, listed when the query asks for them.
     settings,
     /// A pane of System Settings (`Row.app` its place in settings_panes.zig).
@@ -63,6 +66,7 @@ pub const Kind = enum {
             .pane => "System Settings",
             .system => "System",
             .ask_grok, .ask_claude, .search_x, .search_web, .suggest => "Web",
+            .speed_test => "Network",
         };
     }
 
@@ -85,6 +89,7 @@ pub const Kind = enum {
             .ask_claude => "Ask Claude",
             .search_x => "Search X",
             .search_web, .suggest => "Search Google",
+            .speed_test => "Run Speed Test",
         };
     }
 
@@ -98,6 +103,7 @@ pub const Kind = enum {
             .pane => "System Settings",
             .system => "System",
             .search_web, .suggest => "Google",
+            .speed_test => "Network",
             .ask_browse, .ask_grok, .ask_claude, .search_x => "Ask & Search",
         };
     }
@@ -200,6 +206,7 @@ pub const Results = struct {
         var ranked: [max_apps]search.Ranked = undefined;
         const n = search.rankApps(query, ix, boost, &ranked);
         const settings = isSettings(query);
+        const speed_test = network_quality.matchesOn(@import("builtin").os.tag, query);
         // Math and currency keep their answer and matching apps, without handoffs.
         if (r.n > 0 and (r.rows[0].kind == .calc or r.rows[0].kind == .currency)) {
             for (ranked[0..n]) |x| r.push(.{ .kind = .app, .app = x.index, .match = x.match });
@@ -221,14 +228,14 @@ pub const Results = struct {
         const has_browse_sec = r.browse_bang != null or r.browse_n > 0 or install_hit;
         // One row pays for each section head beyond the original three, so
         // a full list stays one length.
-        const heads: usize = 2 + @as(usize, @intFromBool(n > 0)) + @as(usize, @intFromBool(np > 0)) +
+        const heads: usize = 2 + @as(usize, @intFromBool(speed_test)) + @as(usize, @intFromBool(n > 0)) + @as(usize, @intFromBool(np > 0)) +
             @as(usize, @intFromBool(settings)) + @as(usize, @intFromBool(found.n > 0)) + @as(usize, @intFromBool(ns > 0)) +
             @as(usize, @intFromBool(has_browse_sec));
         const limit = max_rows -| (heads -| 3);
         // The web rows that always follow the apps: Google, Ask Codegraff (when browse
         // is enabled), Grok, Claude when it's on, and X.
         const handoffs: usize = 3 + @as(usize, @intFromBool(r.claude)) + @as(usize, @intFromBool(browse_active));
-        const fixed = handoffs + @as(usize, @intFromBool(settings)) + @as(usize, @intFromBool(r.browse_bang != null)) + @as(usize, @intFromBool(install_hit));
+        const fixed = handoffs + @as(usize, @intFromBool(speed_test)) + @as(usize, @intFromBool(settings)) + @as(usize, @intFromBool(r.browse_bang != null)) + @as(usize, @intFromBool(install_hit));
         const first_pane: usize = @intFromBool(np > 0);
         const first_sys: usize = @intFromBool(ns > 0);
         const file_row: usize = @intFromBool(found.n > 0);
@@ -239,6 +246,8 @@ pub const Results = struct {
         const pane_count = @min(np, limit -| fixed -| file_row -| first_browse -| app_count -| sys_count);
         const browse_count = @min(r.browse_n, limit -| fixed -| file_row -| app_count -| sys_count -| pane_count);
         const count = @min(found.n, limit -| fixed -| app_count -| sys_count -| pane_count -| browse_count);
+        // The explicit speed-test action leads its query, without running on type.
+        if (speed_test) r.push(.{ .kind = .speed_test });
         // An exact path leads, with its siblings under one Files head.
         if (found.exact) for (0..count) |i| {
             r.push(.{ .kind = .file, .file = @intCast(i), .match = found.entries[i].match });
@@ -342,7 +351,7 @@ pub fn url(buf: []u8, kind: Kind, query: []const u8) []const u8 {
         .ask_claude => "https://claude.ai/new?q=",
         .search_x => "https://x.com/search?f=live&q=",
         .search_web, .suggest => "https://www.google.com/search?q=",
-        .calc, .currency, .app, .file, .settings, .pane, .system, .browse_tab, .browse_bookmark, .browse_bang, .ask_browse, .install_browse => return "",
+        .calc, .currency, .app, .file, .settings, .pane, .system, .browse_tab, .browse_bookmark, .browse_bang, .ask_browse, .install_browse, .speed_test => return "",
     };
     var w: std.Io.Writer = .fixed(buf);
     w.writeAll(base) catch return "";
