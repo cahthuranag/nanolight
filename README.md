@@ -15,7 +15,7 @@ Apps, math, Google, Grok, X and Raycast extensions: one keystroke away. Native Z
 - **Completes inline**: the rest of the top app's name, or of Google's top suggestion, is drawn faintly after the caret. Tab or → takes it; Return never does.
 - **Does math**: `2^10 * 3` answers 3,072 (and `0xC00`). Return copies it.
 - **Converts currency**: `100 USD to EUR` (or `100usd in sgd`) uses [Frankfurter](https://www.frankfurter.app)'s ECB daily rates. Return copies the amount. Offline or a failed fetch shows that the rates are away — never a made-up number.
-- **Tests network speed** (Mac): type `speedtest` and press Return to run Apple's built-in `networkQuality` test. It uses internet data; results appear in Nanolight.
+- **Tests network speed** (Mac): type `speedtest` and press Return to run Apple's built-in `networkQuality` test. It uses internet data; results appear in Nanolight, where you can copy them or run the test again.
 - **Google suggestions**: up to four, under the apps, the words you add in bold. Nothing that reads as an address (a dot, a slash, an @) is sent.
 - **Results in the panel**: Return on a search shows Google's page in the panel itself. Esc goes back to the list, ⌘↩ opens it in your browser, ⌘[ goes back a page. Prefer the browser? Turn on **Open Searches in Browser** in Settings: Return opens your browser, and ⌘↩ shows the page in the panel.
 - **Ask Grok, search X**, a row away. **Ask Claude** too, once it's turned on in Settings.

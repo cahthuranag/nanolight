@@ -162,6 +162,8 @@ pub const Nanolight = struct {
     speed_status: @import("network_quality.zig").Status = .idle,
     speed_metrics: ?@import("network_quality.zig").Metrics = null,
     speed_failure: @import("network_quality.zig").Failure = .start_failed,
+    speed_copied_at: f64 = -10,
+    speed_ignore_return: bool = false,
     /// The last answer taken, by Return or Tab, which the next calculation
     /// can go on from (carry.zig). In memory only: it outlives hiding the
     /// panel, not quitting, and is never written or synced.
@@ -255,21 +257,29 @@ pub const Nanolight = struct {
         // A Raycast extension's command, while it runs (raycast_view.zig).
         if (s.ext) |e| if (e.open) return e.panel(c, s, p);
         if (s.confirm.id) |id| return system_view.panel(c, s, p, id);
+        var dismissed_speed_test = false;
         if (s.speed_status != .idle) {
             @import("network_quality_view.zig").keys(s, c);
-            const h = s.follow(s.height());
-            const body = ui.div(c).column().wFull().h(h).clip();
-            defer body.end();
-            return @import("network_quality_view.zig").panel(c, s, p);
+            if (s.speed_status == .idle) {
+                // Escape belongs to the test: return to the same focused query,
+                // without letting it clear the query or hide the launcher.
+                dismissed_speed_test = true;
+            } else {
+                const h = s.follow(s.height());
+                const body = ui.div(c).column().wFull().h(h).clip();
+                defer body.end();
+                return @import("network_quality_view.zig").panel(c, s, p);
+            }
         }
 
-        s.keys(c);
+        if (!dismissed_speed_test) s.keys(c);
         const submitted = s.header(c, p);
         s.rebuild();
         // Typing takes the page away: the rows are for the new words.
         if (s.previewing and std.hash.Wyhash.hash(0, s.query.text()) != s.preview_q) s.back();
         if (submitted) s.activate(c);
-        const h = s.follow(s.height());
+        const target_h = if (submitted and s.speed_status != .idle) rows_height else s.height();
+        const h = s.follow(target_h);
         {
             const body = ui.div(c).column().wFull().h(h - header_h).clip();
             defer body.end();
@@ -587,8 +597,8 @@ pub const Nanolight = struct {
                 ui.text(c, "System", .{ .size = 12, .color = p.sub.alpha(0.8) });
             },
             .speed_test => {
-                ui.text(c, "Speed Test", .{ .size = 13.5, .weight = .medium, .color = p.text });
-                ui.text(c, "Apple networkQuality · Uses internet data", .{ .size = 12, .color = p.sub.alpha(0.8) });
+                ui.text(c, "Internet Speed Test", .{ .size = 13.5, .weight = .medium, .color = p.text });
+                ui.text(c, "Download, upload & latency · uses internet data", .{ .size = 12, .color = p.sub.alpha(0.8) });
             },
             .file => files_view.row(s, c, p, i, r),
             .browse_tab => {
@@ -661,7 +671,8 @@ pub const Nanolight = struct {
                 .app, .file, .settings, .pane, .browse_bookmark => "Open",
                 .browse_tab => "Switch",
                 .install_browse => "Install",
-                .speed_test, .system => "Run",
+                .speed_test => "Run Speed Test",
+                .system => "Run",
                 else => "Go",
             };
             ui.text(c, act, .{ .size = 12, .weight = .medium, .color = p.sub });
@@ -818,7 +829,13 @@ pub const Nanolight = struct {
             .settings => s.openSettings(),
             .pane => s.go(@import("settings_panes.zig").urls[r.app]),
             .system => system_view.activate(s, system.all[r.app].id),
-            .speed_test => s.startSpeedTest(),
+            .speed_test => {
+                s.speed_ignore_return = c.input.key == .enter or for (c.input.ops) |op| {
+                    if (op == .command and op.command == .insert_newline) break true;
+                } else false;
+                c.animationFrame();
+                s.startSpeedTest();
+            },
             .suggest => {
                 // Its words fill the field, as a search box's would.
                 s.query.set(s.web.get(r.web));
@@ -861,6 +878,7 @@ pub const Nanolight = struct {
         if (s.speed_status == .running) return;
         s.speed_metrics = null;
         s.speed_failure = .start_failed;
+        s.speed_copied_at = -10;
         s.speed_status = .running;
         const host = s.host orelse {
             s.speedTestFailed(.unavailable);
@@ -890,6 +908,9 @@ pub const Nanolight = struct {
         if (s.speed_status == .idle) return;
         s.speed_status = .idle;
         s.speed_metrics = null;
+        s.speed_copied_at = -10;
+        s.speed_ignore_return = false;
+        s.query.focus();
         if (s.host) |h| if (h.speed_test) |stop| stop(h.ctx, false);
     }
 

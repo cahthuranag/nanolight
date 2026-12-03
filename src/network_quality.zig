@@ -28,6 +28,14 @@ pub const Metrics = struct {
     /// Missing fields stay absent; Apple may omit these scores.
     idle_ms: ?f64 = null,
     responsiveness_rpm: ?f64 = null,
+
+    /// A short, paste-ready report with only the metrics macOS returned.
+    pub fn summary(m: Metrics, buf: []u8) []const u8 {
+        var len = (std.fmt.bufPrint(buf, "Download: {d:.1} Mbps\nUpload: {d:.1} Mbps", .{ m.download_mbps, m.upload_mbps }) catch unreachable).len;
+        if (m.idle_ms) |v| len += (std.fmt.bufPrint(buf[len..], "\nIdle latency: {d:.1} ms", .{v}) catch unreachable).len;
+        if (m.responsiveness_rpm) |v| len += (std.fmt.bufPrint(buf[len..], "\nResponsiveness while busy: {d:.0} RPM", .{v}) catch unreachable).len;
+        return buf[0..len];
+    }
 };
 
 /// Only an explicit, exact speed-test query on macOS starts this tool.
@@ -117,4 +125,13 @@ test "networkQuality rejects failed, incomplete, invalid and oversized reports" 
         "{\"dl_throughput\":1,\"ul_throughput\":2,\"error_code\":1}",
     }) |body| try t.expect(!decode(body, &m));
     try t.expect(!decode(&@as([max_bytes + 1]u8, @splat(' ')), &m));
+}
+
+test "networkQuality summary includes only reported metrics" {
+    const t = std.testing;
+    var buf: [192]u8 = undefined;
+    const full = Metrics{ .download_mbps = 125, .upload_mbps = 42, .idle_ms = 17.4, .responsiveness_rpm = 825 };
+    try t.expectEqualStrings("Download: 125.0 Mbps\nUpload: 42.0 Mbps\nIdle latency: 17.4 ms\nResponsiveness while busy: 825 RPM", full.summary(&buf));
+    const base = Metrics{ .download_mbps = 1.2, .upload_mbps = 3.4 };
+    try t.expectEqualStrings("Download: 1.2 Mbps\nUpload: 3.4 Mbps", base.summary(&buf));
 }
