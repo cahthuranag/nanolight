@@ -76,6 +76,8 @@ pub const Live = struct {
     asking_len: usize = 0,
     waiting: u32 = 0,
     files: @import("files_live.zig").State = .{},
+    /// macOS's explicit, cancellable networkQuality run.
+    network: if (mac) @import("network_quality_live.zig").Runner else void = if (mac) .{} else {},
     /// Updates from GitHub's releases (a signed build only), and the menu
     /// bar icon whose menu offers one once it's ready.
     updater: ?*nanoui.Updater = null,
@@ -102,7 +104,14 @@ pub const Live = struct {
     fn host(l: *Live) view.Host {
         const bind = @import("settings_bind.zig");
         bind.box.ctx = l;
-        return .{ .ctx = l, .open = open, .hide = hide, .resize = resize, .suggest = ask, .rates = askRates, .files = if (mac) @import("files_live.zig").askFiles else null, .preview = if (mac) showPage else null, .install_browse = if (mac) installBrowseHook else null, .settings = &bind.box, .system = systemCommand };
+        return .{ .ctx = l, .open = open, .hide = hide, .resize = resize, .suggest = ask, .rates = askRates, .files = if (mac) @import("files_live.zig").askFiles else null, .preview = if (mac) showPage else null, .install_browse = if (mac) installBrowseHook else null, .settings = &bind.box, .system = systemCommand, .speed_test = if (mac) speedTest else null };
+    }
+
+    fn speedTest(ctx: *anyopaque, start: bool) void {
+        const l: *Live = @ptrCast(@alignCast(ctx));
+        if (comptime mac) {
+            if (start) l.network.start(l) else l.network.stop();
+        }
     }
 
     /// A system command's row (system_actions.zig does it).
@@ -411,6 +420,7 @@ pub const Live = struct {
     fn keyChanged(ctx: *anyopaque, w: *nanoui.Window) void {
         const l: *Live = @ptrCast(@alignCast(ctx));
         if (w.isFocused()) return;
+        if (l.s.speed_status != .idle) l.s.dismissSpeedTest();
         if (l.recorder.active()) record(l, false);
         l.through.stop();
         l.s.note = "";
@@ -431,6 +441,7 @@ pub const Live = struct {
 
     fn hide(ctx: *anyopaque) void {
         const l: *Live = @ptrCast(@alignCast(ctx));
+        if (l.s.speed_status != .idle) l.s.dismissSpeedTest();
         if (l.keep_open) {
             l.keep_open = false;
             return;
@@ -687,6 +698,7 @@ pub fn main(init: std.process.Init) !void {
         .browse_idx = .init(init.gpa),
     };
     defer live.browse_idx.deinit();
+    defer if (mac) live.network.deinit();
     // The apps, found once (the panel opening looks again only if their
     // folders changed: rc.refresh); Raycast extensions' commands among them,
     // never in headless runs: they're this machine's.

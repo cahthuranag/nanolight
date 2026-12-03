@@ -11,6 +11,8 @@ test {
     _ = @import("search.zig");
     _ = @import("calc.zig");
     _ = @import("currency.zig");
+    _ = @import("network_quality.zig");
+    _ = @import("tests_network_quality.zig");
     _ = @import("units.zig");
     _ = @import("carry.zig");
     _ = @import("tests_units.zig");
